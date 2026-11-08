@@ -1400,7 +1400,7 @@ if (isSomeFiniteCharInputRange!T)
                 break;
 
             case JSONTokenKind.beginArray:
-                size_t arrayI;
+                uint arrayI;
                 JSONValue[] arrayV;
                 tokenizer.popFront(); // Skip [
                 while (true)
@@ -1434,7 +1434,7 @@ if (isSomeFiniteCharInputRange!T)
                 break;
 
             case JSONTokenKind.beginObject:
-                size_t objectI;
+                uint objectI;
                 Dictionary!(string, JSONValue) objectV;
                 tokenizer.popFront(); // Skip {
                 while (true)
@@ -1525,8 +1525,7 @@ if (isSomeFiniteCharInputRange!T)
         error("JSON - Trailing non-whitespace characters");
 
     root._xpathInfo.name = "#document";
-    root._xpathInfo.index = 0;
-    root._xpathInfo.level = 0;
+    root._xpathInfo.index = root._xpathInfo.level = 0;
 
     return root;
 }

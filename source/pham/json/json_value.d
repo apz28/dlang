@@ -38,7 +38,7 @@ enum jsonNoLengthMarker = -1;
 struct JSONXPathInfo
 {
 public:
-    bool opEqual(scope const(JSONXPathInfo) rhs) const nothrow @safe
+    bool opEquals(scope const(JSONXPathInfo) rhs) const nothrow @safe
     {
         return this.index == rhs.index
             && this.level == rhs.level
@@ -75,9 +75,16 @@ public:
         return text("JSONXPathInfo(name=", name, ", index=", index, ", level=", level, ")");
     }
 
+    string toString(JSONType type) const nothrow @safe
+    {
+        import std.conv : text;
+
+        return text("JSONXPathInfo(name=", nameOf(type), ", index=", index, ", level=", level, ")");
+    }
+
 public:
     string name;
-    size_t index;
+    uint index;
     uint level;
 }
 
@@ -221,13 +228,13 @@ public:
      * Returns:
      *  whether this `JSONValue` is equal to `rhs`
      */
-    bool opEquals(const JSONValue rhs) const @nogc nothrow @safe
+    bool opEquals(const(JSONValue) rhs) const nothrow @safe
     {
         return opEquals(rhs);
     }
 
     /// ditto
-    bool opEquals(ref const JSONValue rhs) const @nogc nothrow @trusted
+    bool opEquals(ref const(JSONValue) rhs) const nothrow @trusted
     {
         import std.algorithm.searching : canFind;
 
@@ -282,15 +289,17 @@ public:
         {
             case JSONType.object:
                 ref obj = this.objectImpl;
-                if (index >= obj.length)
-                    throw new JSONException("Index is out of range: " ~ index.to!string() ~ " / " ~ obj.length.to!string());
-                return obj.getAt(index);
+                if (index < obj.length)
+                    return obj.getAt(index);
+
+                throw new JSONException("Index is out of range: " ~ index.to!string() ~ " / " ~ obj.length.to!string());
 
             case JSONType.array:
                 ref arr = this.arrayImpl;
-                if (index >= arr.length)
-                    throw new JSONException("Index is out of range: " ~ index.to!string() ~ " / " ~ arr.length.to!string());
-                return arr[index];
+                if (index < arr.length)
+                    return arr[index];
+
+                throw new JSONException("Index is out of range: " ~ index.to!string() ~ " / " ~ arr.length.to!string());
 
             default:
                 throw new JSONException("JSONValue.opIndex does not support: " ~ (cast()_type).to!string()); // cast()=D bug in v2.113
@@ -305,15 +314,16 @@ public:
     ref inout(JSONValue) opIndex(return scope const(char)[] key) inout return @safe
     {
         import pham.utl.utl_enum_set : toName;
-        
+
         if (_type == JSONType.object)
         {
             ref obj = this.objectImpl;
-            auto val = key in obj;
-            if (val is null)
-                throw new JSONException("Key not found: " ~ key.idup);
-            return *val;
+            if (auto val = key in obj)
+                return *val;
+
+            throw new JSONException("Key not found: " ~ key.idup);
         }
+
         throw new JSONException("JSONValue.opIndex does not support: " ~ _type.toName());
     }
 
@@ -330,12 +340,12 @@ public:
      */
     void opIndexAssign(T)(auto ref T arg, string key)
     {
-        if (_type != JSONType.object && _type != JSONType.null_)
-            throw new JSONException("JSONValue is not an object or null type for opIndexAssign");
-        if (_type == JSONType.null_)
+        if (_type == JSONType.object)
+            this.objectImpl[key] = asJSONValue(arg);
+        else if (_type == JSONType.null_)
             nullify(JSONType.object)._store = Store(obj: Dictionary!(string, JSONValue)([key: asJSONValue(arg)]));
         else
-            this.objectImpl[key] = asJSONValue(arg);
+            throw new JSONException("JSONValue is not an object or null type for opIndexAssign");
 
         debug(debug_pham_utl_utl_json) debug writeln(__FUNCTION__, "(key=", key, ", json=", toString(), ")");
     }
@@ -412,10 +422,16 @@ public:
             {
                 case JSONType.integer:
                     long integerV = _store.int_;
-                    try { return integerV.to!UT; } catch (ConvException e) throw new JSONException(e.msg, e.file, e.line, e);
+                    try
+                        return integerV.to!UT;
+                    catch (ConvException e)
+                        throw new JSONException(e.msg, e.file, e.line, e);
                 case JSONType.float_:
                     long floatV = cast(long)_store.flt;
-                    try { return floatV.to!UT; } catch (ConvException e) throw new JSONException(e.msg, e.file, e.line, e);
+                    try
+                        return floatV.to!UT;
+                    catch (ConvException e)
+                        throw new JSONException(e.msg, e.file, e.line, e);
                 default:
                     throw new JSONException("JSONValue is not an integral type: " ~ fullyQualifiedName!T);
             }
@@ -488,7 +504,6 @@ public:
 
         _store.dummy[] = 0;
         _type = newType;
-        _xpathInfo = JSONXPathInfo.init;
         version(JSONCommentStore) comment = null;
         return this;
     }
@@ -509,7 +524,7 @@ public:
      * Calculate a numerical hash value for this value,
      * allowing `JSONValue` to be used in associative arrays.
      */
-    size_t toHash() const @nogc nothrow @trusted
+    size_t toHash() const nothrow @safe
     {
         final switch (_type)
         {
@@ -520,14 +535,14 @@ public:
                 return hashOf(_store.flt);
 
             case JSONType.string:
-                return hashOf(_store.str);
+                return hashOf(strImpl);
 
             case JSONType.object:
-                return _store.obj.hashOf();
+                return objectImpl.hashOf();
 
             case JSONType.array:
                 size_t result;
-                foreach (ref v; _store.arr)
+                foreach (ref v; arrayImpl)
                     result = hashOf(v, result);
                 return result;
 
@@ -564,9 +579,10 @@ public:
      */
     @property ref inout(JSONValue[]) array() inout return @safe
     {
-        if (_type != JSONType.array)
-            throw new JSONException("JSONValue is not an array type");
-        return this.arrayImpl;
+        if (_type == JSONType.array)
+            return this.arrayImpl;
+
+        throw new JSONException("JSONValue is not an array type");
     }
 
     /// ditto
@@ -652,11 +668,11 @@ public:
      * Returns lenght of array or member count of object.
      * For other types, returns jsonNoLengthMarker (-1)
      */
-    @property ptrdiff_t length() const @nogc nothrow @trusted
+    @property ptrdiff_t length() const nothrow @safe
     {
         return _type == JSONType.array
-            ? _store.arr.length
-            : (_type == JSONType.object ? _store.obj.length : jsonNoLengthMarker);
+            ? this.arrayImpl.length
+            : (_type == JSONType.object ? this.objectImpl.length : jsonNoLengthMarker);
     }
 
     /**
@@ -696,9 +712,10 @@ public:
      */
     @property ref inout(Dictionary!(string, JSONValue)) object() inout return @safe
     {
-        if (_type != JSONType.object)
-            throw new JSONException("JSONValue is not an object type");
-        return this.objectImpl;
+        if (_type == JSONType.object)
+            return this.objectImpl;
+
+        throw new JSONException("JSONValue is not an object type");
     }
 
     /// ditto
@@ -744,7 +761,7 @@ public:
         return _type;
     }
 
-    @property JSONXPathInfo xpathInfo() const nothrow @safe
+    @property ref inout(JSONXPathInfo) xpathInfo() inout nothrow return @safe
     {
         return _xpathInfo;
     }
@@ -762,7 +779,7 @@ package(pham.json):
     }
 
     pragma(inline, true)
-    @property double fltImpl() const nothrow @trusted
+    @property double fltImpl() const nothrow @safe
     {
         assert(_type == JSONType.float_, "JSONValue is not a floating type");
 
@@ -770,7 +787,7 @@ package(pham.json):
     }
 
     pragma(inline, true)
-    @property long intImpl() const nothrow @trusted
+    @property long intImpl() const nothrow @safe
     {
         assert(_type == JSONType.integer, "JSONValue is not an integer type");
 
@@ -778,7 +795,7 @@ package(pham.json):
     }
 
     pragma(inline, true)
-    @property double numberImpl() const nothrow @trusted
+    @property double numberImpl() const nothrow @safe
     {
         assert(_type == JSONType.float_ || _type == JSONType.integer, "JSONValue is not a number type");
 
@@ -823,11 +840,7 @@ private:
     void assign(bool byAssign, T)(T arg)
     {
         static if (byAssign)
-        {
-            auto savedXPathInfo = _xpathInfo;
             nullify();
-            _xpathInfo = savedXPathInfo;
-        }
 
         static if (is(T : typeof(null)))
         {
@@ -871,7 +884,7 @@ private:
             else
             {
                 const newEleLevel = _xpathInfo.level + 1;
-                size_t newEleI;
+                uint newEleI;
                 auto newArg = Dictionary!(string, JSONValue)(arg.length);
                 foreach (k, ref v; arg)
                 {
@@ -896,7 +909,7 @@ private:
             else
             {
                 const newEleLevel = _xpathInfo.level + 1;
-                size_t newEleI;
+                uint newEleI;
                 auto newArg = Dictionary!(string, JSONValue)(arg.length);
                 foreach (k, ref v; arg)
                 {
@@ -923,7 +936,7 @@ private:
                 foreach (i, ref v; arg)
                 {
                     auto newEle = JSONValue(v);
-                    newEle._xpathInfo.index = i;
+                    newEle._xpathInfo.index = cast(uint)i;
                     newEle._xpathInfo.level = newEleLevel;
                     newArg[i] = newEle;
                 }
@@ -948,11 +961,7 @@ private:
     if (isStaticArray!T)
     {
         static if (byAssign)
-        {
-            auto savedXPathInfo = _xpathInfo;
             nullify();
-            _xpathInfo = savedXPathInfo;
-        }
 
         static if (is(ElementEncodingType!T : JSONValue))
         {
@@ -965,7 +974,7 @@ private:
             foreach (i, ref v; arg)
             {
                 auto newEle = JSONValue(v);
-                newEle._xpathInfo.index = i;
+                newEle._xpathInfo.index = cast(uint)i;
                 newEle._xpathInfo.level = newEleLevel;
                 newArg[i] = newEle;
             }

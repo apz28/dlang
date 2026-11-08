@@ -267,9 +267,12 @@ public:
         this.parent = parent;
 	}
 
-    bool opEqual(scope const(XPathJSONValue) rhs) const nothrow
+    bool opEquals(scope const(XPathJSONValue) rhs) const nothrow
     {
-        return value.xpathInfo.opEqual(rhs.xpathInfo);
+        return value.type == rhs.value.type
+            && value.xpathInfo == rhs.xpathInfo
+            && parent.type == rhs.parent.type
+            && parent.xpathInfo == rhs.parent.xpathInfo;
     }
 
 	final bool asBoolean() const nothrow
@@ -350,7 +353,7 @@ public:
 
     size_t toHash() const nothrow
     {
-        return value.xpathInfo.toHash();
+        return hashOf(value.toHash(), parent.xpathInfo.toHash());
     }
 
 	string toString() const
@@ -2439,6 +2442,9 @@ private:
     XPathContext queryContext;
 }
 
+
+private:
+
 unittest // XPathLexer
 {
 auto t1 = q"JSON
@@ -2544,4 +2550,102 @@ unittest // XPathQuery
     auto select = selectNode(root, "$.document.child");
     assert(select.type == JSONType.object);
     assert(select["value"].integer == 42);
+}
+
+void assertXPathValues(ref JSONValue root, string expression, string expectedJSON,
+    size_t fromLine = __LINE__)
+{
+    import std.conv : text;
+
+    auto actual = JSONValue(selectNodes(root, expression));
+    auto expected = JSONValue.parse(expectedJSON);
+    assert(actual == expected, text(fromLine, ":: ", expression, "\nactual: ", actual.toString(), "\nexpect: ", expected.toString()));
+}
+
+string xpathTypesOf(scope const(JSONValue)[] values)
+{
+    Appender!string result;
+    foreach (i, ref value; values)
+    {
+        if (i)
+            result.put(", ");
+        result.put(value.xpathInfo.toString(value.type));
+    }
+    return result.data;
+}
+
+void xpathTypesOfHierarchy(ref Appender!string result, JSONValue value, size_t indent)
+{
+    XPathASTNode.astOutputIndent(result, indent);
+    result.put(value.xpathInfo.toString(value.type));
+    result.put('\n');
+    if (value.type == JSONType.array)
+    {
+        foreach (child; value.arrayImpl)
+            xpathTypesOfHierarchy(result, child, indent + 1);
+    }
+    else if (value.type == JSONType.object)
+    {
+        foreach (child; value.objectImpl)
+            xpathTypesOfHierarchy(result, child, indent + 1);
+    }
+}
+
+unittest
+{
+    import std.conv : text;
+
+    auto data = JSONValue.parse(`{
+        "store": {
+            "book": [
+                {"category":"reference","author":"Nigel Rees","title":"Sayings of the Century","price":8.95},
+                {"category":"fiction","author":"Evelyn Waugh","title":"Sword of Honour","price":12.99},
+                {"category":"fiction","author":"Herman Melville","title":"Moby Dick","isbn":"0-553-21311-3","price":8.99},
+                {"category":"fiction","author":"J. R. R. Tolkien","title":"The Lord of the Rings","isbn":"0-395-19395-8","price":22.99}
+            ],
+            "bicycle": {"color":"red","price":19.95}
+        }
+    }`);
+
+    /*
+    import std.stdio : writeln;
+    Appender!string dumpXPath;
+    xpathTypesOfHierarchy(dumpXPath, data, 0);
+    writeln(dumpXPath.data);
+    */
+
+    assertXPathValues(data, "$.store.book[0].title", `["Sayings of the Century"]`);
+    assertXPathValues(data, "$.store.book[*].author", `["Nigel Rees","Evelyn Waugh","Herman Melville","J. R. R. Tolkien"]`);
+    assertXPathValues(data, "$..author", `["Nigel Rees","Evelyn Waugh","Herman Melville","J. R. R. Tolkien"]`);
+
+    auto storeChildren = selectNodes(data, "$.store.*");
+    assert(storeChildren.length == 2, text(storeChildren.length, " ", xpathTypesOf(storeChildren)));
+    assert(storeChildren[0].type == JSONType.array);
+    assert(storeChildren[1]["color"] == JSONValue("red"));
+
+    assertXPathValues(data, "$.store..price", `[8.95,12.99,8.99,22.99,19.95]`);
+    assertXPathValues(data, "$..book[2].title", `["Moby Dick"]`);
+    assertXPathValues(data, "$..book[-1:].title", `["The Lord of the Rings"]`);
+    assertXPathValues(data, "$..book[0,1].title", `["Sayings of the Century","Sword of Honour"]`);
+    assertXPathValues(data, "$..book[:2].title", `["Sayings of the Century","Sword of Honour"]`);
+    assertXPathValues(data, "$..book[?(@.isbn)].title", `["Moby Dick","The Lord of the Rings"]`);
+    assertXPathValues(data, "$..book[?(@.price<10)].title", `["Sayings of the Century","Moby Dick"]`);
+
+    auto all = selectNodes(data, "$..*");
+    assert(all.length == 27, text(all.length, " ", xpathTypesOf(all)));
+}
+
+unittest
+{
+    auto data = JSONValue.parse(`[
+        {"foo":9}, {"foo":18}, {"foo":11},
+        {"foo":-7}, {"foo":13}, {"foo":22}
+    ]`);
+
+    assertXPathValues(data, "$[?(@.foo==(4+5))]", `[{"foo":9}]`);
+    assertXPathValues(data, "$[?(@.foo==2*(4+5))]", `[{"foo":18}]`);
+    assertXPathValues(data, "$[?(@.foo==2+(4+5))]", `[{"foo":11}]`);
+    assertXPathValues(data, "$[?(@.foo==2-(4+5))]", `[{"foo":-7}]`);
+    assertXPathValues(data, "$[?(@.foo==2*4+5)]", `[{"foo":13}]`);
+    assertXPathValues(data, "$[?(@.foo==2+4*5)]", `[{"foo":22}]`);
 }

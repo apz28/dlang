@@ -17,6 +17,7 @@ public import pham.json.json_type : defaultOptions, defaultPrettyOptions, defaul
     JSONFloatLiteralType, JSONLiteral, JSONOptions, JSONType;
 public import pham.json.json_writer;
 public import pham.json.json_value;
+public import pham.json.json_xpath;
 
 
 private:
