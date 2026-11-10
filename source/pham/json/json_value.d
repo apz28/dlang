@@ -657,11 +657,30 @@ public:
     }
 
     /**
+     * Test whether the type is `JSONType.false_` or `JSONType.true_`
+     */
+    pragma(inline, true)
+    @property bool isBoolean() const @nogc nothrow pure @safe
+    {
+        return _type == JSONType.false_ || _type == JSONType.true_;
+    }
+
+    /**
      * Test whether the type is `JSONType.null_`
      */
+    pragma(inline, true)
     @property bool isNull() const @nogc nothrow pure @safe
     {
         return _type == JSONType.null_;
+    }
+
+    /**
+     * Test whether the type is `JSONType.integer` or `JSONType.flt_`
+     */
+    pragma(inline, true)
+    @property bool isNumber() const @nogc nothrow pure @safe
+    {
+        return _type == JSONType.integer || _type == JSONType.float_;
     }
 
     /**
@@ -761,7 +780,8 @@ public:
         return _type;
     }
 
-    @property ref inout(JSONXPathInfo) xpathInfo() inout nothrow return @safe
+    pragma(inline, true)
+    @property ref const(JSONXPathInfo) xpathInfo() const nothrow return @safe
     {
         return _xpathInfo;
     }

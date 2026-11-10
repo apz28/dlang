@@ -130,10 +130,10 @@ public:
 
 	XPathValue getVariable(string name)
 	{
-        auto result = name in variables;
-        if (result is null)
-            throw new JSONException("Undefined variable $" ~ name);
-		return *result;
+        if (auto result = name in variables)
+            return *result;
+
+        throw new JSONException("Undefined variable $" ~ name);
 	}
 
 	void setVariable(string name, XPathValue value)
@@ -247,9 +247,7 @@ public:
 public:
     XPathJSONValue rootNode;
     XPathJSONValue[] contextNodes;
-	//size_t position = 1;   /// 1-based
-	//size_t size = 1;   /// 1-based
-	//FunctionRegistry functions; //todo
+    XPathFunctionRegistry functions;
     Dictionary!(string, XPathValue) variables;
 
     int function(double left, double right) nothrow @safe compareNumberFct = &compareNumber;
@@ -346,7 +344,7 @@ public:
 		}
 	}
 
-	final JSONValue asJSONValue() nothrow
+	final JSONValue asJSON() nothrow
 	{
 		return value;
 	}
@@ -382,6 +380,12 @@ public:
     @property bool isValue() const nothrow
     {
         return !value.isNull || hasParent;
+    }
+
+    pragma(inline, true)
+    @property JSONType type() const nothrow
+    {
+        return value.type;
     }
 
 public:
@@ -444,7 +448,7 @@ public:
         }
     }
 
-    XPathJSONValue[] asJsons() nothrow
+    XPathJSONValue[] asJSONs() nothrow
     {
         return _type == Type.jsons ? _jsons : null;
         /*
@@ -499,6 +503,35 @@ public:
             case Type.null_:
                 return null;
         }
+    }
+
+    double[] collectNumbers() @safe
+    {
+        if (type == Type.number)
+            return [asNumber()];
+
+        if (type == Type.jsons)
+        {
+            double[] result;
+            foreach (n; asJSONs())
+            {
+                if (n.isNumber)
+                    result ~= n.asNumber();
+                else if (n.type == JSONType.array)
+                {
+                    auto json = n.asJSON();
+                    foreach (i; 0..json.length)
+                    {
+                        auto c = json[i];
+                        if (c.isNumber)
+                            result ~= c.numberImpl;
+                    }
+                }
+            }
+            return result;
+        }
+
+        return null;
     }
 
     static XPathValue emptyJsons() nothrow
@@ -1053,7 +1086,7 @@ protected:
         foreach(path; paths)
         {
             auto v = path.evaluate(queryContext);
-            result.unionJsons(v.asJsons());
+            result.unionJsons(v.asJSONs());
         }
         return result;
     }
@@ -1115,7 +1148,7 @@ protected:
         foreach (segment; segments)
         {
             auto v = segment.evaluate(segmentContext);
-            segmentContext.contextNodes = v.asJsons();
+            segmentContext.contextNodes = v.asJSONs();
         }
 
         return XPathValue(segmentContext.contextNodes);
@@ -1213,7 +1246,7 @@ protected:
                 {
                     selectorContext.contextNodes = [baseNode];
                     auto v = selector.evaluate(selectorContext);
-                    result.unionJsons(v.asJsons());
+                    result.unionJsons(v.asJSONs());
                 }
             }
         }
@@ -1658,9 +1691,9 @@ protected:
         {
             if (right.type == XPathValue.Type.jsons)
             {
-                foreach (a; left.asJsons())
+                foreach (a; left.asJSONs())
                 {
-                    foreach (b; right.asJsons())
+                    foreach (b; right.asJSONs())
                     {
                         if (queryContext.compareStringFct(a.asString(), b.asString()) == 0)
                             return true;
@@ -1670,7 +1703,7 @@ protected:
             }
             else
             {
-                foreach (a; left.asJsons())
+                foreach (a; left.asJSONs())
                 {
                     if (right.type == XPathValue.Type.boolean && a.asBoolean() == right.asBoolean)
                         return true;
@@ -1899,8 +1932,15 @@ public:
 protected:
     final XPathValue evaluateFUNCTION(ref XPathContext queryContext)
     {
-        //todo
-        return queryContext.getVariable(name);
+        XPathValue[] args;
+        args.reserve(arguments.length);
+        foreach(argument; arguments)
+            args ~= argument.evaluate(queryContext);
+
+        auto functions = queryContext.functions !is null
+            ? queryContext.functions
+            : XPathFunctionRegistry.defaultInstance;
+        return functions.call(name, args);
     }
 }
 
@@ -2296,6 +2336,11 @@ private:
                 advance();
                 return new XPathLiteralNode(number);
 
+            case XPathToken.Type.variable:
+                auto name = current.value;
+                advance();
+                return new XPathVariableNode(name);
+
             case XPathToken.Type.identifier:
                 const text = current.value;
                 if (text == "null")
@@ -2432,7 +2477,7 @@ public:
         auto path = XPathParser.parse(xpath);
         auto v = path.evaluate(queryContext);
         return v.type == XPathValue.Type.jsons
-            ? v.asJsons()
+            ? v.asJSONs()
             : null;
     }
 
@@ -2440,6 +2485,427 @@ private:
 
 private:
     XPathContext queryContext;
+}
+
+struct XPathFunctionInfo
+{
+    import std.conv : text;
+
+public:
+    bool isValid() const nothrow pure @safe
+    {
+        if (name.length == 0)
+            return false; // throw new JSONXPathException("Function name [name] must not be empty");
+
+        if (fct is null)
+            return false; // throw new JSONXPathException("Evaluate function [fct] must be defined");
+
+        if (maxNumArgs < minNumArgs)
+            return false; // throw new JSONXPathException("Max number of arguments [maxNumArgs] must be equal or greater than min number [minNumArgs]");
+
+        return true;
+    }
+
+    void validateCall(XPathValue[] args) @safe
+    {
+        if (args.length < minNumArgs)
+            throw new JSONXPathException(text(name, " - Number of arguments, ", args.length, ", must be equal or greater than ", minNumArgs));
+
+        if (args.length > maxNumArgs)
+            throw new JSONXPathException(text(name, " - Number of arguments, ", args.length, ", must be equal or less than ", maxNumArgs));
+    }
+
+public:
+    string name;
+
+    /**
+     * Signature for custom and built-in XPathJSONPath functions.
+     * Receives already-evaluated arguments
+     * Returns a XPathValue value
+     */
+    alias XPathFunction = XPathValue function(XPathValue[] args) @safe;
+    XPathFunction fct;
+
+    size_t minNumArgs;
+    size_t maxNumArgs;
+}
+
+class XPathFunctionRegistry
+{
+    import pham.utl.utl_object : singleton;
+
+public:
+    this() nothrow pure @safe
+    {
+        registerBuildins();
+    }
+
+    final XPathValue call(string name, XPathValue[] args) @safe
+    {
+        if (auto info = name in _table)
+        {
+            (*info).validateCall(args);
+            return (*info).fct(args);
+        }
+
+        throw new JSONXPathException("Unknown XPathJSON function: " ~ name);
+    }
+
+    static XPathFunctionRegistry defaultInstance() nothrow @trusted
+    {
+        return singleton!XPathFunctionRegistry(_defaultInstance, &createDefaultFunctionRegistry);
+    }
+
+    final bool exists(string name) const nothrow pure @safe
+    {
+        return (name in _table) !is null;
+    }
+
+    final bool register(XPathFunctionInfo info) nothrow pure @safe
+    {
+        if (!info.isValid())
+            return false;
+
+        _table[info.name] = info;
+        return true;
+    }
+
+    final bool register(string name, XPathFunctionInfo.XPathFunction fct,
+        size_t minNumArgs = 0,
+        size_t maxNumArgs = size_t.max) nothrow pure @safe
+    {
+        XPathFunctionInfo info;
+        info.name = name;
+        info.fct = fct;
+        info.minNumArgs = minNumArgs;
+        info.maxNumArgs = maxNumArgs;
+        return register(info);
+    }
+
+    final bool unregister(string name) nothrow @safe
+    {
+        return _table.remove(name);
+    }
+
+protected:
+    static XPathFunctionRegistry createDefaultFunctionRegistry() nothrow pure @safe
+    {
+        return new XPathFunctionRegistry();
+    }
+
+    final void registerBuildins() nothrow pure @safe
+    {
+        register("length", &fnLength, 1, 1); // XPathValue.Type.number,
+        register("count", &fnCount, 1, 1); // XPathValue.Type.number,
+        register("value", &fnValue, 1, 1);
+        register("match", &fnMatch, 2, 2);
+        register("search", &fnSearch, 2, 2);
+        register("keys", &fnKeys, 1, 1);
+        register("type", &fnType, 1, 1); // XPathValue.Type.string
+        register("empty", &fnEmpty, 1, 1); // XPathValue.Type.boolean
+        register("sum", &fnSum, 1, 1); // XPathValue.Type.number,
+        register("avg", &fnAvg, 1, 1); // XPathValue.Type.number,
+        register("min", &fnMin, 1, 1); // XPathValue.Type.number,
+        register("max", &fnMax, 1, 1); // XPathValue.Type.number,
+        register("boolean", &fnBoolean, 1, 1); // XPathValue.Type.boolean,
+        register("number", &fnNumber, 1, 1); // XPathValue.Type.number,
+        register("string", &fnString, 1, 1); // XPathValue.Type.string,
+    }
+
+    static void resetDefaultInstance() nothrow @trusted
+    {
+        _defaultInstance = null;
+    }
+
+private:
+    Dictionary!(string, XPathFunctionInfo) _table;
+
+    __gshared static XPathFunctionRegistry _defaultInstance;
+}
+
+XPathValue fnLength(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    final switch (a.type)
+    {
+        case XPathValue.Type.boolean:
+        case XPathValue.Type.number:
+        case XPathValue.Type.string:
+            return XPathValue(a.asString().length);
+        case XPathValue.Type.jsons:
+            auto jsons = a.asJSONs();
+            if (jsons.length == 0)
+                return XPathValue(double.nan);
+            auto n = jsons[0];
+            return n.type == JSONType.array || n.type == JSONType.object
+                ? XPathValue(n.asJSON().length)
+                : XPathValue(n.asString().length);
+        case XPathValue.Type.null_:
+            return XPathValue(double.nan);
+    }
+}
+
+XPathValue fnCount(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    if (a.type != XPathValue.Type.jsons)
+        throw new JSONXPathException("count() expects a nodeset");
+    return XPathValue(a.asJSONs().length);
+}
+
+XPathValue fnValue(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    if (a.type != XPathValue.Type.jsons)
+        return a;
+
+    auto jsons = a.asJSONs();
+    if (jsons.length != 1)
+        return XPathValue(double.nan);
+    auto n = jsons[0];
+    final switch (n.type)
+    {
+        case JSONType.false_:
+        case JSONType.true_:
+            return XPathValue(n.asBoolean());
+        case JSONType.integer:
+        case JSONType.float_:
+            return XPathValue(n.asNumber());
+        case JSONType.string:
+            return XPathValue(n.asString());
+        case JSONType.object:
+        case JSONType.array:
+            return XPathValue(jsons); // todo JsonPathValue.fromNode(n);
+        case JSONType.null_:
+            return XPathValue.init;
+    }
+}
+
+XPathValue fnMatch(XPathValue[] args) @safe
+{
+    import std.regex : matchFirst, regex;
+
+    assert(args.length == 2);
+
+    auto s = args[0].asString();
+    auto pat = args[1].asString();
+    try
+    {
+        auto m = matchFirst(s, regex("^" ~ pat ~ "$"));
+        return XPathValue(!m.empty);
+    }
+    catch (Exception)
+        return XPathValue(false);
+}
+
+XPathValue fnSearch(XPathValue[] args) @safe
+{
+    import std.regex : matchFirst, regex;
+
+    assert(args.length == 2);
+
+    auto s = args[0].asString();
+    auto pat = args[1].asString();
+    try
+    {
+        auto m = matchFirst(s, regex(pat));
+        return XPathValue(!m.empty);
+    }
+    catch (Exception)
+        return XPathValue(false);
+}
+
+XPathValue fnKeys(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    if (a.type != XPathValue.Type.jsons)
+        return XPathValue.init;
+
+    auto jsons = a.asJSONs();
+    if (jsons.length != 1)
+        return XPathValue.init;
+
+    auto n = jsons[0].asJSON();
+    if (n.type != JSONType.object)
+        return XPathValue.init;
+
+    XPathJSONValue[] keys;
+    keys.reserve(n.length);
+    foreach (i; 0..n.length)
+    {
+        auto name = n[i].name;
+        auto cn = JSONValue(name);
+        cn._xpathInfo.name = name;
+        keys ~= XPathJSONValue(cn);
+    }
+    return XPathValue(keys);
+}
+
+XPathValue fnType(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    final switch (a.type)
+    {
+        case XPathValue.Type.boolean:
+            return XPathValue("boolean");
+        case XPathValue.Type.number:
+            return XPathValue("number");
+        case XPathValue.Type.string:
+            return XPathValue("string");
+        case XPathValue.Type.jsons:
+            auto jsons = a.asJSONs();
+            if (jsons.length == 0)
+                return XPathValue("null");
+            if (jsons.length != 1)
+                return XPathValue("nodeset");
+            final switch (jsons[0].type)
+            {
+                case JSONType.false_:
+                case JSONType.true_:
+                    return XPathValue("boolean");
+                case JSONType.integer:
+                case JSONType.float_:
+                    return XPathValue("number");
+                case JSONType.string:
+                    return XPathValue("string");
+                case JSONType.object:
+                    return XPathValue("object");
+                case JSONType.array:
+                    return XPathValue("array");
+                case JSONType.null_:
+                    return XPathValue("null");
+            }
+        case XPathValue.Type.null_:
+            return XPathValue("null");
+    }
+}
+
+XPathValue fnEmpty(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    auto a = args[0];
+    final switch (a.type)
+    {
+        case XPathValue.Type.boolean:
+        case XPathValue.Type.number:
+            return XPathValue(false);
+        case XPathValue.Type.string:
+            return XPathValue(a.asString().length == 0);
+        case XPathValue.Type.jsons:
+            auto jsons = a.asJSONs();
+            if (jsons.length == 0)
+                return XPathValue(true);
+            if (jsons.length == 1)
+            {
+                final switch (jsons[0].type)
+                {
+                    case JSONType.false_:
+                    case JSONType.true_:
+                    case JSONType.integer:
+                        return XPathValue(false);
+                    case JSONType.float_:
+                        return XPathValue(jsons[0].asNumber().isNaN);
+                    case JSONType.string:
+                        return XPathValue(jsons[0].asString().length == 0);
+                    case JSONType.object:
+                    case JSONType.array:
+                        return XPathValue(jsons[0].asJSON().length == 0);
+                    case JSONType.null_:
+                        return XPathValue(true);
+                }
+            }
+            return XPathValue(false);
+        case XPathValue.Type.null_:
+            return XPathValue(true);
+    }
+}
+
+XPathValue fnSum(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    const numbers = args[0].collectNumbers();
+    double s = 0.0;
+    foreach (n; numbers)
+        s += n;
+    return XPathValue(s);
+}
+
+XPathValue fnAvg(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    const numbers = args[0].collectNumbers();
+    if (numbers.length == 0)
+        return XPathValue(double.nan);
+    double s = 0.0;
+    foreach (n; numbers)
+        s += n;
+    return XPathValue(s / numbers.length);
+}
+
+XPathValue fnMin(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    const numbers = args[0].collectNumbers();
+    if (numbers.length == 0)
+        return XPathValue(double.nan);
+    double m = numbers[0];
+    foreach (n; numbers[1..$])
+    {
+        if (n < m)
+            m = n;
+    }
+    return XPathValue(m);
+}
+
+XPathValue fnMax(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    const numbers = args[0].collectNumbers();
+    if (numbers.length == 0)
+        return XPathValue(double.nan);
+    double m = numbers[0];
+    foreach (n; numbers[1..$])
+    {
+        if (n > m)
+            m = n;
+    }
+    return XPathValue(m);
+}
+
+XPathValue fnBoolean(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    return XPathValue(args[0].asBoolean());
+}
+
+XPathValue fnNumber(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    return XPathValue(args[0].asNumber());
+}
+
+XPathValue fnString(XPathValue[] args) @safe
+{
+    assert(args.length == 1);
+
+    return XPathValue(args[0].asString());
 }
 
 
