@@ -30,6 +30,8 @@ enum Base64MappingChar : char
     noPadding = '\0',
 }
 
+enum defaultLineBreakLength = 80;
+
 /**
  * Convert byte array to its base64 presentation
  * Params:
@@ -41,7 +43,7 @@ enum Base64MappingChar : char
  */
 char[] cvtBytesBase64(bool lineBreak = false)(scope const(ubyte)[] bytes,
     const(char) padding = Base64MappingChar.padding,
-    const(uint) lineBreakLength = 80) pure
+    const(uint) lineBreakLength = defaultLineBreakLength) pure
 {
     import pham.utl.utl_array_append : Appender;
 
@@ -54,7 +56,7 @@ char[] cvtBytesBase64(bool lineBreak = false)(scope const(ubyte)[] bytes,
 
 ref Writer cvtBytesBase64(Writer, bool lineBreak = false)(return ref Writer sink, scope const(ubyte)[] bytes,
     const(char) padding = Base64MappingChar.padding,
-    const(uint) lineBreakLength = 80) pure @trusted
+    const(uint) lineBreakLength = defaultLineBreakLength) pure @trusted
 if (isOutputRange!(Writer, char))
 {
     if (bytes.length == 0)
@@ -117,7 +119,8 @@ if (isOutputRange!(Writer, char))
 }
 
 size_t cvtBytesBase64Length(const(size_t) bytes,
-    const(bool) lineBreak = false, const(uint) lineBreakLength = 80,
+    const(bool) lineBreak = false,
+    const(uint) lineBreakLength = defaultLineBreakLength,
     const(char) padding = Base64MappingChar.padding) @nogc pure
 {
     const mod3 = bytes % 3;
@@ -138,7 +141,7 @@ size_t cvtBytesBase64Length(const(size_t) bytes,
  */
 char[] cvtBytesBase16(bool lineBreak = false)(scope const(ubyte)[] bytes,
     const(LetterCase) letterCase = LetterCase.upper,
-    const(uint) lineBreakLength = 80) pure
+    const(uint) lineBreakLength = defaultLineBreakLength) pure
 {
     import pham.utl.utl_array_append : Appender;
 
@@ -151,7 +154,7 @@ char[] cvtBytesBase16(bool lineBreak = false)(scope const(ubyte)[] bytes,
 
 ref Writer cvtBytesBase16(Writer, bool lineBreak = false)(return ref Writer sink, scope const(ubyte)[] bytes,
     const(LetterCase) letterCase = LetterCase.upper,
-    const(uint) lineBreakLength = 80) pure
+    const(uint) lineBreakLength = defaultLineBreakLength) pure
 if (isOutputRange!(Writer, char))
 {
     import std.ascii : lowerHexDigits, upperHexDigits=hexDigits;
@@ -185,7 +188,8 @@ if (isOutputRange!(Writer, char))
 }
 
 size_t cvtBytesBase16Length(const(size_t) bytes,
-    const(bool) lineBreak = false, const(uint) lineBreakLength = 80) @nogc pure
+    const(bool) lineBreak = false,
+    const(uint) lineBreakLength = defaultLineBreakLength) @nogc pure
 {
     const res = bytes * 2;
     return res + (lineBreak ? lineBreakCount(res, lineBreakLength) : 0);

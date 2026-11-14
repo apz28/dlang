@@ -14,6 +14,11 @@ module pham.utl.utl_convert;
 public import std.ascii : LetterCase;
 import std.traits : fullyQualifiedName, isIntegral;
 
+enum maxInt32Digits = 11; // "-" ~ 10-digits
+enum maxInt64Digits = 21; // "-" ~ 20-digits
+enum maxDoubleDigits = 400; // At most "-0." ~ 323-zeros ~ 17-digits, or 309 digits
+
+
 /**
  * Converts string of base-64 characters into ubyte array
  * Params:

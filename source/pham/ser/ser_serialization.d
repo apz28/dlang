@@ -988,7 +988,7 @@ public:
     if (isFloatingPoint!V)
     in
     {
-        assert(vBuffer.length >= 50);
+        assert(vBuffer.length >= 400); // 400 = see pham.utl.utl_convert.maxDoubleDigits
     }
     do
     {

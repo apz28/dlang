@@ -667,7 +667,9 @@ public:
     final void writeImpl(V)(V v, scope ref Serializable attribute)
     if (isFloatingPoint!V)
     {
-        char[350] vBuffer = void;
+        import pham.utl.utl_convert : maxDoubleDigits;
+        
+        char[maxDoubleDigits] vBuffer = void;
         buffer.put(floatToString(vBuffer[], v, floatFormat(attribute)));
     }
 

@@ -205,7 +205,7 @@ public:
     string toString(T)(T value) pure
     if (isFloatingPoint!T)
     {
-        StackBuffer!(50, char) buf;
+        StackBuffer!(400, char) buf; // 400 = see pham.utl.utl_convert.maxDoubleDigits
         return toString(buf, value).toString();
     }
 
@@ -246,7 +246,7 @@ public:
             // trips is actually:
             //     ceil(log(pow(2.0, double.mant_dig - 1)) / log(10.0) + 1) == (double.dig + 2)
             // Anything less will round off (1 + double.epsilon)
-            char[50] buf = 0;
+            char[400] buf = 0; // // 400 = see pham.utl.utl_convert.maxDoubleDigits
             auto spec = simpleFloatFmt(18);
             spec.spec = 'g';
             const cvtValue = stringOfNumber(buf[], value, spec);
