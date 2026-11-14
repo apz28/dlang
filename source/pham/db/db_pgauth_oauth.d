@@ -17,6 +17,7 @@ import std.string : representation;
 
 debug(debug_pham_db_db_pgauth_oauth) import pham.db.db_debug;
 import pham.utl.utl_array_append : Appender;
+import pham.utl.utl_array_static : ShortStringBuffer;
 import pham.db.db_auth;
 import pham.db.db_message;
 import pham.db.db_oauth;
@@ -36,35 +37,51 @@ public:
         debug(debug_pham_db_db_pgauth_oauth) debug writeln(__FUNCTION__, "(_nextState=", _nextState,
             ", state=", state, ", stateData=", stateData.toString(), ")");
 
-        const(char)[] accessToken;
-        const status = stateData.isOAuthAccessToken(accessToken);
-        if (status == 2)
-        {
-            assert(accessToken.length != 0);
+        auto status = checkAdvanceState(state);
+        if (status.isError)
+            return status;
 
-            stateData.authData = createAuthDataBearerToken(accessToken).representation();
+        if (state == DbAuthState.initial)
+        {
+            const(char)[] accessToken;
+            final switch (stateData.oauthState(accessToken))
+            {
+                case DbAuthStateData.State.authToken:
+                    stateData.authData = createAuthDataBearerToken(accessToken).representation();
+                    return ResultStatus.ok();
+
+                case DbAuthStateData.State.request:
+                    stateData.authData.clear();
+                    auto authorizedToken = oauth.authorizeAccessToken(stateData.oauthAuthorizerURL,
+                        stateData.oauthClientId[], stateData.oauthScopes, stateData.oauthProviderName);
+                    if (authorizedToken.isError)
+                        return ResultStatus.error(DbErrorCode.connect, authorizedToken.errorMessage);
+
+                    auto accessTokenData = oauth.requestAccessToken(stateData.oauthIssuerURL, authorizedToken.value);
+                    if (accessTokenData.isError)
+                        return ResultStatus.error(DbErrorCode.connect, accessTokenData.errorMessage);
+
+                    if (!accessTokenData.value.okResponse.isOK)
+                        return ResultStatus.error(DbErrorCode.connect, "OAuth response did not contain an access token");
+
+                    if (accessTokenData.value.okResponse.tokenType != "Bearer")
+                        return ResultStatus.error(DbErrorCode.connect, "OAuth response token_type must be Bearer");
+
+                    stateData.authData = createAuthDataBearerToken(accessTokenData.value.okResponse.accessCode[]).representation();
+                    return ResultStatus.ok();
+
+                case DbAuthStateData.State.none:
+                    auto msg = DbMessage.eInvalidConnectionAuthMissingInfo.fmtMessage(name);
+                    return ResultStatus.error(DbErrorCode.connect, msg);
+            }
+        }
+        else if (state == DbAuthState.continue_)
+        {
+            stateData.authData = [1];
             return ResultStatus.ok();
         }
-        else if (status == 1)
-        {
-            stateData.authData.clear();
-            //todo check for result
-            auto authorizedToken = oauth.authorizeAccessToken(stateData.oauthAuthorizerURL, stateData.oauthClientId[], stateData.oauthScopes, stateData.oauthProviderName);
-            if (authorizedToken.isError)
-                return ResultStatus.error(DbErrorCode.connect, authorizedToken.errorMessage);
-                
-            auto accessTokenData = oauth.requestAccessToken(stateData.oauthIssuerURL, authorizedToken.value);
-            if (accessTokenData.isError)
-                return ResultStatus.error(DbErrorCode.connect, accessTokenData.errorMessage);
-                
-            return ResultStatus.ok(); //todo
-        }
         else
-        {
-            //todo failed or query server for oauth info
-            auto msg = DbMessage.eInvalidConnectionAuthMissingInfo.fmtMessage(name);
-            return ResultStatus.error(DbErrorCode.connect, msg);
-        }
+            return invalidAuthState(state);
     }
 
     static immutable string kvSep = "\x01";
@@ -147,4 +164,20 @@ unittest // PgAuthOAuth.createToken
 {
     auto s = PgAuthOAuth.createAuthDataBearerToken("XyZ");
     assert(s == "n,,\x01auth=Bearer XyZ\x01\x01", "\"" ~ s ~ "\"");
+}
+
+unittest // PgAuthOAuth.getAuthData
+{
+    auto auth = new PgAuthOAuth();
+    DbAuthStateData stateData;
+    stateData.oauthAccessToken = "test-token";
+
+    auto status = auth.getAuthData(DbAuthState.initial, stateData);
+    assert(status.isOK);
+    assert(cast(const(char)[])stateData.authData[] == "n,,\x01auth=Bearer test-token\x01\x01");
+
+    stateData.serverAuthData = "{}".representation();
+    status = auth.getAuthData(DbAuthState.continue_, stateData);
+    assert(status.isOK);
+    assert(stateData.authData[] == [1]);
 }

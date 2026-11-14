@@ -13,7 +13,6 @@ module pham.db.db_oauth;
 
 version(pham_db_db_oauth):
 
-import core.sys.windows.dpapi;
 import core.atomic : atomicLoad, atomicStore;
 import core.time : Duration, dur;
 import std.conv : text;
@@ -47,13 +46,13 @@ public:
         this._scheme = scheme;
     }
 
-    ResultIf!string authorizeAccessToken(string authorizerURL, const(char)[] clientId, string scopes, string providerName)
+    ResultIf!string authorizeAccessToken(string authorizerURL, const(char)[] clientId, string scopes, string providerName) nothrow
     {
         auto actualAuthorizerURL = request.startAuthorizingURL(authorizerURL, clientId, scopes, providerName);
         return request.startAuthorizing(actualAuthorizerURL[]);
     }
 
-    ResultIf!DbOAuthDataResponse requestAccessToken(string issuerURL, const(char)[] accessCode)
+    ResultIf!DbOAuthDataResponse requestAccessToken(string issuerURL, const(char)[] accessCode) nothrow
     {
         auto requestAccessTokenData = request.requestAccessTokenPostData(accessCode);
         return request.requestAccessToken(issuerURL, requestAccessTokenData[]);
@@ -62,7 +61,7 @@ public:
     @property int multiStates() const @nogc nothrow pure
     {
         // init, bearerSent, requestingToken, serverError
-        return 3;
+        return 2;
     }
 
     @property string name() const nothrow pure
@@ -115,6 +114,9 @@ public:
             if (authorizingServerCallback.callbackResult.isError)
                 return ResultIf!string.error(DbErrorCode.connect, authorizingServerCallback.callbackResult.errorMessage);
 
+            if (authorizingServerCallback.resultData.state != accessState)
+                return ResultIf!string.error(DbErrorCode.connect, "OAuth authorization state did not match");
+
             return ResultIf!string.ok(authorizingServerCallback.callbackResult.value);
         }
         else
@@ -132,12 +134,12 @@ public:
         accessState = randomUUIDString(); // Some random text
 
         if (responseType.length == 0)
-            responseType = "token";
+            responseType = "code";
 
         if (this.authorizingServerCallbackInfo.port == 0)
             this.authorizingServerCallbackInfo.port = Socket.getUnusedPort();
 
-        string redirectURL = text(loopbackHost, ":", authorizingServerCallbackInfo.port);
+        redirectURL = text("http://", loopbackHost, ":", authorizingServerCallbackInfo.port, "/");
 
         verifierCode = randomUUIDString();
         while (verifierCode.length < 64)
@@ -231,6 +233,7 @@ public:
             .put("&scope=").put(uriEncode(scopes))
             .put("&code=").put(uriEncode(accessCode))
             .put("&grant_type=authorization_code")
+            .put("&redirect_uri=").put(uriEncode(redirectURL))
             .put("&code_verifier=").put(uriEncode(verifierCode));
 
         if (extraRequestAccessParams.length)
@@ -288,6 +291,7 @@ public:
     NamedValue!string[] extraAuthorizerParams;
     NamedValue!string[] extraRequestAccessParams;
     string providerName;
+    string redirectURL;
     string responseType;
     string scopes;
     string verifierCode;
@@ -313,70 +317,126 @@ struct DbOAuthDataResponse
 public:
     bool isEmpty() const nothrow
     {
-        return errorResponse.error.length == 0 && okResponse.accessCode.length == 0;
+        return !errorResponse.isError() && !okResponse.isOK();
     }
 
     bool isError() const nothrow
     {
-        return errorResponse.error.length != 0 || okResponse.accessCode.length == 0;
+        return errorResponse.isError();
     }
 
     static bool isError(ref JSONValue jsonObjectResponse, ref DbOAuthDataResponseError errorResponse)
     {
-        auto error_ = "error" in jsonObjectResponse;
-        auto errorDescription = "error_description" in jsonObjectResponse;
-        auto errorCodes = "error_codes" in jsonObjectResponse;
-        auto timestamp = "timestamp" in jsonObjectResponse;
-        auto traceId = "trace_id" in jsonObjectResponse;
-        auto correlationId = "correlation_id" in jsonObjectResponse;
+        if (auto error = "error" in jsonObjectResponse)
+        {
+            if (error.type == JSONType.string)
+                errorResponse.addErrorLine(error.get!string());
+            else
+                errorResponse.addErrorLine("Invalid error data");
+        }
 
-        if (error_ is null || error_.type != JSONType.string
-            || errorDescription is null || errorDescription.type != JSONType.string
-            || errorCodes is null || errorCodes.type != JSONType.array
-            || timestamp is null || timestamp.type != JSONType.string
-            || traceId is null || traceId.type != JSONType.string
-            || correlationId is null || correlationId.type != JSONType.string)
-            return false;
+        if (auto errorDescription = "error_description" in jsonObjectResponse)
+        {
+            if (errorDescription.type == JSONType.string)
+                errorResponse.errorDescription = errorDescription.get!string();
+            else
+                errorResponse.addErrorLine("Invalid error_description data");
+        }
 
-        errorResponse.error = error_.get!string();
-        errorResponse.errorDescription = errorDescription.get!string();
-        errorResponse.errorCodes = errorCodes.get!(int[])();
-        errorResponse.timeStamp = timestamp.get!string();
-        errorResponse.traceId = traceId.get!string();
-        errorResponse.correlationId = correlationId.get!string();
-        return true;
+        if (auto errorCodes = "error_codes" in jsonObjectResponse)
+        {
+            if (errorCodes.type == JSONType.array)
+                errorResponse.errorCodes = errorCodes.get!(int[])();
+            else
+                errorResponse.addErrorLine("Invalid error_codes data");
+        }
+
+        if (auto timestamp = "timestamp" in jsonObjectResponse)
+        {
+            if (timestamp.type == JSONType.string)
+                errorResponse.timeStamp = timestamp.get!string();
+            else
+                errorResponse.addErrorLine("Invalid timestamp data");
+        }
+
+        if (traceId = "trace_id" in jsonObjectResponse)
+        {
+            if (traceId.type == JSONType.string)
+                errorResponse.traceId = traceId.get!string();
+            else
+                errorResponse.addErrorLine("Invalid trace_id data");
+        }
+
+        if (auto correlationId = "correlation_id" in jsonObjectResponse)
+        {
+            if (correlationId.type == JSONType.string)
+                errorResponse.correlationId = correlationId.get!string();
+            else
+                errorResponse.addErrorLine("Invalid correlation_id data");
+        }
+
+        return errorResponse.isError();
     }
 
     bool isOK() const nothrow
     {
-        return !isError;
+        return okResponse.isOK() && !errorResponse.isError();
     }
 
-    static bool isOK(ref JSONValue jsonObjectResponse, ref DbOAuthDataResponseOK okResponse)
+    static bool isOK(ref JSONValue jsonObjectResponse, ref DbOAuthDataResponseOK okResponse, ref DbOAuthDataResponseError errorResponse)
     {
-        auto accessToken = "access_token" in jsonObjectResponse;
-        auto tokenType = "token_type" in jsonObjectResponse;
-        auto expiresIn = "expires_in" in jsonObjectResponse;
-        auto scope_ = "scope" in jsonObjectResponse;
-        auto refreshToken = "refresh_token" in jsonObjectResponse;
-        auto idToken = "id_token" in jsonObjectResponse;
+        if (auto accessToken = "access_token" in jsonObjectResponse)
+        {
+            if (accessToken.type == JSONType.string)
+                okResponse.accessCode = accessToken.get!string();
+            else
+                errorResponse.addErrorLine("Invalid access_token data");
+        }
 
-        if (accessToken is null || accessToken.type != JSONType.string
-            || tokenType is null || tokenType.type != JSONType.string
-            || expiresIn is null || expiresIn.type != JSONType.integer
-            || scope_ is null || scope_.type != JSONType.string
-            || refreshToken is null || refreshToken.type != JSONType.string
-            || idToken is null || idToken.type != JSONType.string)
-            return false;
+        if (auto tokenType = "token_type" in jsonObjectResponse)
+        {
+            if (tokenType.type == JSONType.string)
+                okResponse.tokenType = tokenType.get!string();
+            else
+                errorResponse.addErrorLine("Invalid token_type data");
+        }
 
-        okResponse.accessCode = accessToken.get!string();
-        okResponse.idToken = idToken.get!string();
-        okResponse.refreshToken = refreshToken.get!string();
-        okResponse.scopes = scope_.get!string();
-        okResponse.tokenType = tokenType.get!string();
-        okResponse.expiredStarted = DateTime.utcNow;
-        okResponse.expiredIn = expiresIn.get!int();
-        return true;
+        if (auto scope_ = "scope" in jsonObjectResponse)
+        {
+            if (scope_.type == JSONType.string)
+                okResponse.scopes = scope_.get!string();
+            else
+                errorResponse.addErrorLine("Invalid scope data");
+        }
+
+        if (auto refreshToken = "refresh_token" in jsonObjectResponse)
+        {
+            if (refreshToken.type == JSONType.string)
+                okResponse.refreshToken = refreshToken.get!string();
+            else
+                errorResponse.addErrorLine("Invalid refresh_token data");
+        }
+
+        if (auto idToken = "id_token" in jsonObjectResponse)
+        {
+            if (idToken.type == JSONType.string)
+                okResponse.idToken = idToken.get!string();
+            else
+                errorResponse.addErrorLine("Invalid id_token data");
+        }
+
+        if (auto expiresIn = "expires_in" in jsonObjectResponse)
+        {
+            if (expiresIn.type == JSONType.integer)
+            {
+                okResponse.expiredIn = expiresIn.get!int();
+                okResponse.expiredStarted = DateTime.utcNow;
+            }
+            else
+                errorResponse.addErrorLine("Invalid expires_in data");
+        }
+
+        return okResponse.isOK() && !errorResponse.isError();
     }
 
     static DbOAuthDataResponse parse(scope const(char)[] jsonResponse)
@@ -386,7 +446,7 @@ public:
         if (json.type != JSONType.object)
             return result;
 
-        if (isOK(json, result.okResponse))
+        if (isOK(json, result.okResponse, result.errorResponse))
             return result;
         else if (isError(json, result.errorResponse))
             return result;
@@ -410,6 +470,19 @@ struct DbOAuthDataResponseError
 @safe:
 
 public:
+    void addErrorLine(string errorLine) nothrow
+    {
+        if (error.length == 0)
+            error = errorLine;
+        else
+            error ~= "\n" ~ errorLine;
+    }
+
+    bool isError() const nothrow
+    {
+        return error.length != 0;
+    }
+
     void reset() nothrow
     {
         error = errorDescription = timeStamp = traceId = correlationId = null;
@@ -430,6 +503,11 @@ struct DbOAuthDataResponseOK
 @safe:
 
 public:
+    bool isOK() const nothrow
+    {
+        return accessCode.length != 0 && expiredIn > 0;
+    }
+
     void reset() nothrow
     {
         accessCode.clear();
@@ -446,7 +524,7 @@ public:
     CipherRawKey!char accessCode;
     CipherRawKey!char refreshToken;
     DateTime expiredStarted;
-    uint expiredIn;
+    int expiredIn;
 }
 
 struct DbOAuthAuthorizingServerCallbackInfo
@@ -518,10 +596,11 @@ struct DbOAuthAuthorizingServerCallbackResult
 
     DbOAuthAuthorizingServerCallbackStatus status() const nothrow @safe
     {
-        if (code.length)
-            return DbOAuthAuthorizingServerCallbackStatus.ok;
-        else if (error.length)
+        // error has more priority
+        if (error.length)
             return DbOAuthAuthorizingServerCallbackStatus.error;
+        else if (code.length)
+            return DbOAuthAuthorizingServerCallbackStatus.ok;
         else
             return DbOAuthAuthorizingServerCallbackStatus.unknown;
     }
@@ -566,6 +645,16 @@ public:
     @property final DbOAuthAuthorizingServerCallbackInfo info() const nothrow @safe
     {
         return _info;
+    }
+
+    @property final ResultStatus lastStatus() const nothrow @safe
+    {
+        return _lastStatus;
+    }
+
+    @property final DbOAuthAuthorizingServerCallbackResult resultData() const nothrow @safe
+    {
+        return _resultData;
     }
 
 public:
@@ -935,4 +1024,20 @@ JSON";
     assert(p.errorResponse.timeStamp == "2016-01-09 02:02:12Z");
     assert(p.errorResponse.traceId == "0000aaaa-11bb-cccc-dd22-eeeeee333333");
     assert(p.errorResponse.correlationId == "aaaa0000-bb11-2222-33cc-444444dddddd");
+
+    p = DbOAuthDataResponse.parse(`{"error":"invalid_grant","error_description":"Code expired"}`);
+    assert(p.isError());
+    assert(p.errorResponse.error == "invalid_grant");
+    assert(p.errorResponse.errorDescription == "Code expired");
+}
+
+unittest // DbOAuthDataResponse.optionalFields
+{
+    auto p = DbOAuthDataResponse.parse(`{"access_token":"opaque-token","token_type":"Bearer"}`);
+    assert(p.isOK());
+    assert(p.okResponse.accessCode == "opaque-token");
+    assert(p.okResponse.expiredIn == 0);
+    assert(p.okResponse.scopes.length == 0);
+    assert(p.okResponse.refreshToken.length == 0);
+    assert(p.okResponse.idToken.length == 0);
 }

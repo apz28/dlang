@@ -36,6 +36,7 @@ import pham.db.db_value;
 import pham.db.db_pgauth_cleartext;
 import pham.db.db_pgauth_md5;
 import pham.db.db_pgauth_scram;
+version(pham_db_db_oauth) import pham.db.db_pgauth_oauth;
 
 import pham.db.db_pgbuffer;
 import pham.db.db_pgexception;

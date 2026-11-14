@@ -3757,3 +3757,43 @@ unittest // BigInteger.divRem vs / & %
         assert(val.toString() == "0");
     }
 }
+
+@safe unittest // toFloat
+{
+    auto options = defaultParseBigIntegerOptions!char();
+    options.flags |= NumericLexerFlag.unsigned;
+    auto x = BigInteger("0x8000_0000_0000_0000_4000_0000_0000_0000", options);
+
+    //import std.stdio : writeln;
+    //writeln("x=", x.toString());
+
+    assert(cast(double)x == 0x1p+127);
+    assert(cast(float)x == 0x1p+127f);
+    assert(cast(double)x < 0x1.4p+127);
+    assert(cast(double)x < 0x1.4p+127L);
+    assert(cast(double)BigInteger("0x8000_0000_0000_0000_7fff_ffff_ffff_ffff_0000_0000_0000_0000", options) == 0x1p+191);
+
+    // The largest binades below infinity are finite.
+    assert(cast(float)(BigInteger(1) << 126) == 0x1p+126f);
+    assert(cast(float)BigInteger("340282346638528859811704183484516925440") == float.max);
+    assert(cast(double)(BigInteger(1) << 1022) == 0x1p+1022);
+    assert(cast(double)(BigInteger(1) << 1023) == 0x1p+1023);
+    assert(cast(double)(BigInteger(1) << 1022) < double.max);
+    assert(cast(double)((BigInteger(1) << 1024) - (BigInteger(1) << 971)) == double.max);
+    static if (size_t.sizeof == 8) assert(cast(float)((BigInteger(1) << 128) - (BigInteger(1) << 103) - 1) == float.max); // Quirk in D cast when 32 bit build
+    static if (size_t.sizeof == 8) assert(cast(float)((BigInteger(1) << 128) - (BigInteger(1) << 103)) == float.infinity); // Quirk in D cast when 32 bit build
+    assert(cast(float)(BigInteger(-1) << 127) == -0x1p+127f);
+    assert(cast(double)(BigInteger(-1) << 1024) == -double.infinity);
+    static if (size_t.sizeof == 8) assert(cast(float)(BigInteger(1) << 128) == float.infinity); // Quirk in D cast when 32 bit build
+    assert(cast(double)(BigInteger(1) << 1024) == double.infinity);
+}
+
+@safe unittest
+{
+    assert(-1_000 / BigInteger(10) == -100);
+    assert(1_000 / BigInteger(-10) == -100);
+    assert(-1_000 / BigInteger(-10) == 100);
+    assert(-7L / BigInteger(2) == -3);
+    assert(long.min / BigInteger(2) == long.min / 2);
+    assert(-3 / BigInteger(5) == 0);
+}

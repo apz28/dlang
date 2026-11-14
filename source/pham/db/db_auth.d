@@ -36,6 +36,13 @@ struct DbAuthStateData
 {
 @safe:
 
+    enum State : ubyte
+    {
+        none,
+        request,
+        authToken,
+    }
+
 public:
     void fill(DbConnectionStringBuilder csb) nothrow
     {
@@ -53,21 +60,18 @@ public:
         }
     }
 
-    int isOAuthAccessToken(ref const(char)[] accessToken) const nothrow
+    State oauthState(ref const(char)[] accessToken) const nothrow
     {
-        const result = oauthClientId.length != 0
-            && oauthAuthorizerURL.length != 0
-            && oauthIssuerURL.length != 0;
-        if (result)
+        if (oauthClientId.length == 0 || oauthAuthorizerURL.length == 0 || oauthIssuerURL.length == 0)
+            return State.none;
+
+        if (oauthAccessToken.length != 0)
         {
-            if (oauthAccessToken.length != 0)
-            {
-                accessToken = oauthAccessToken[];
-                return 2;
-            }
-            return 1;
+            accessToken = oauthAccessToken[];
+            return State.authToken;
         }
-        return 0;
+
+        return State.request;
     }
 
     string toString() const nothrow
@@ -95,9 +99,9 @@ public:
     CipherRawKey!char userPassword;
 
     CipherRawKey!char oauthAccessToken;
-    CipherRawKey!char oauthClientId;
-    string oauthAuthorizerURL;
-    string oauthIssuerURL;
+    CipherRawKey!char oauthClientId; // require for oauth - can be user's email
+    string oauthAuthorizerURL; // require for oauth
+    string oauthIssuerURL; // require for oauth
     string oauthScopes;
     string oauthProviderName;
 }

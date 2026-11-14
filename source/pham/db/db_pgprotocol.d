@@ -25,7 +25,7 @@ import pham.utl.utl_enum_set : toName;
 import pham.utl.utl_result : ResultCode;
 import pham.utl.utl_text : shortClassName;
 
-import pham.db.db_auth : DbAuthState, DbAuthStateData;
+import pham.db.db_auth;
 import pham.db.db_buffer;
 import pham.db.db_database : DbNamedColumn;
 import pham.db.db_message;
@@ -178,8 +178,17 @@ public:
                         connectAuthenticationProcess(stateInfo, md5Salt);
                         goto receiveAgain;
 
-                    case PgOIdAuth.sasl: // HMAC - SCRAM-SHA-256
-                        stateInfo.authMethod = pgAuthScram256Name;
+                    case PgOIdAuth.sasl: // SASL mechanism selection
+                        string[] serverMechanisms;
+                        while (true)
+                        {
+                            auto mechanism = reader.readCString();
+                            if (mechanism.length == 0)
+                                break;
+                            serverMechanisms ~= mechanism;
+                        }
+
+                        stateInfo.authMethod = selectAuthMethod(serverMechanisms, pgAuthScram256Name);
                         stateInfo.authStateData.authData = null;
                         stateInfo.nextAuthState = DbAuthState.initial;
                         connectAuthenticationProcess(stateInfo, null);
@@ -204,7 +213,7 @@ public:
 
             case PgOIdResponeMsg.backendKeyData: // K
                 stateInfo.serverProcessId = reader.readInt32();
-                
+
                 if (this.protocolVersion >= PgOIdOther.protocolVersion3_2)
                 {
                     const keyLen = reader.readInt16();
@@ -213,10 +222,10 @@ public:
                 }
                 else
                     stateInfo.serverSecretKey = PgOIdSecretKey(reader.readInt32());
-                
+
                 connection.serverInfo[DbServerIdentifier.protocolProcessId] = stateInfo.serverProcessId.to!string();
                 connection.serverInfo[DbServerIdentifier.protocolSecretKey] = stateInfo.serverSecretKey.toString();
-                
+
                 goto receiveAgain;
 
             case PgOIdResponeMsg.parameterStatus: // S
@@ -1472,6 +1481,16 @@ protected:
         throw new PgException(DbErrorCode.read, msg);
     }
 
+    static string selectAuthMethod(scope string[] serverMechanisms, string defaultMechanism) nothrow
+    {
+        foreach (mechanism; serverMechanisms)
+        {
+            if (DbAuth.findAuthMap(mechanism, DbScheme.pg).isValid())
+                return mechanism;
+        }
+        return defaultMechanism;
+    }
+
     final void writeBindMessage(ref PgWriter writer, PgCommand command, scope PgParameter[] parameters)
     {
         debug(debug_pham_db_db_pgprotocol) debug writeln(__FUNCTION__, "()");
@@ -1580,3 +1599,13 @@ private:
 
 // Any below codes are private
 private:
+
+unittest // PgProtocol.selectAuthMethod
+{
+    version(pham_db_db_oauth) import pham.db.db_pgauth_oauth;
+    import pham.db.db_pgauth_scram;
+
+    assert(PgProtocol.selectAuthMethod([pgAuthScram256Name, pgAuthOAuthName], null) == pgAuthScram256Name);
+    assert(PgProtocol.selectAuthMethod(["xyz1", "xyz2"], pgAuthScram256Name) == pgAuthScram256Name);
+    version(pham_db_db_oauth) assert(PgProtocol.selectAuthMethod([pgAuthOAuthName, pgAuthScram256Name], null) == pgAuthOAuthName);
+}
